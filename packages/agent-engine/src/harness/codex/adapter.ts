@@ -673,6 +673,18 @@ const startTurn = async (
   if (limitsNetwork(input.policy)) {
     return Result.err(networkPolicyRefusal("Codex"));
   }
+  // Codex's sandbox lets commands read the whole disk at every level, and
+  // at each one it runs commands it deems read-only without asking, so a
+  // turn whose paths must stay unreadable fails before Codex starts.
+  if (input.unreadablePaths.length > 0) {
+    return Result.err(
+      new HarnessStartError({
+        reason: "sandbox_unavailable",
+        message:
+          "Codex cannot keep this run's commands out of other chats' folders, the app's data and your credential stores, so it cannot run here.",
+      }),
+    );
+  }
   if (input.continuation.type === "live") {
     return continueTurn(options, input, input.continuation.session);
   }

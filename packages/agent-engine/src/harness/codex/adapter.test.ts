@@ -304,6 +304,23 @@ describe("Codex adapter over a stdio app-server", () => {
     },
   );
 
+  test.each(CODEX_APPROVAL_MODES)(
+    "a turn with paths to keep unreadable (%s) never starts Codex",
+    async (approvals) => {
+      const fresh = harnessFor("tool_calls");
+      const started = await fresh.adapter.startTurn(
+        turnInput(fresh.workspaceDir, {
+          policy: { network: "open", fs: "workspace", approvals },
+          unreadablePaths: [path.join(fresh.workspaceDir, "..", "other-chat")],
+        }),
+      );
+      expect(Result.isError(started) && started.error.reason).toBe(
+        "sandbox_unavailable",
+      );
+      expect(existsSync(fresh.logPath)).toBe(false);
+    },
+  );
+
   test("a start too slow for its deadline is tried once more, and the turn runs", async () => {
     for (const scenario of ["slow_first_start", "slow_first_thread"] as const) {
       const harness = harnessFor(scenario, FAST_CAPACITY_RETRY, {}, 2000);
