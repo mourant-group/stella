@@ -16,10 +16,14 @@ defaults:
 # When nothing moved, the run stops after resolution: no install, no branch,
 # no pull request.
 #
-# Upstream code (the Snowball compiler, the holidays package) runs only in the
+# The holidays package and its dependencies run only in the export-holidays
+# job, installed by hash, and the regenerate job takes only the two snapshot
+# files from it; generate-holidays.ts and its CI --check bind the table to
+# them. Other upstream code (the Snowball compiler) runs only in the
 # unprivileged regenerate job. The publish job rewrites the pin constants with
 # this repository's own script, adopts only the generated files the moved pins
-# own, and executes nothing it receives from the regenerate job.
+# own from an artifact with the digest the regenerate job printed, and
+# executes nothing it receives from either job.
 
 on:
   schedule:
@@ -63,6 +67,7 @@ jobs:
       base: ${{ steps.resolve.outputs.base }}
       plan: ${{ steps.resolve.outputs.plan }}
       moved: ${{ steps.resolve.outputs.moved }}
+      holidays: ${{ steps.resolve.outputs.holidays }}
     steps:
       - name: Checkout pin sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,6 +109,7 @@ jobs:
             echo "base=$(git rev-parse HEAD)"
             echo "plan=$(jq -c . <<< "$plan")"
             echo "moved=$moved"
+            echo "holidays=$(jq -r 'any(.bumps[]; .pin == "holidays")' <<< "$plan")"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Upstream pins"
@@ -115,15 +121,60 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  regenerate:
+  # The holidays package can act on everything this job holds, so the job
+  # holds nothing else: no install, no other pin's generator, and only the two
+  # snapshot files leave it.
+  export-holidays:
     needs: resolve
-    if: needs.resolve.outputs.moved == 'true'
+    if: needs.resolve.outputs.holidays == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.resolve.outputs.base }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+          no-cache: true
+
+      - name: Export the holidays snapshot
+        timeout-minutes: 10
+        env:
+          PLAN: ${{ needs.resolve.outputs.plan }}
+        run: |
+          printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          bun scripts/refresh-upstream-pins.ts export-holidays --plan "$RUNNER_TEMP/plan.json"
+
+      - name: Upload the snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-pins-holidays-export
+          path: |
+            packages/deadlines/data/holidays/holidays.tsv
+            packages/deadlines/data/holidays/provenance.json
+          if-no-files-found: error
+          retention-days: 7
+
+  regenerate:
+    needs: [resolve, export-holidays]
+    # A failed or skipped export leaves the holidays generator without its
+    # snapshot, so it is recorded as a failure like any other generator.
+    if: "!cancelled() && needs.resolve.outputs.moved == 'true'"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       failed: ${{ steps.regenerate.outputs.failed }}
+      digest: ${{ steps.regenerate.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,14 +204,28 @@ jobs:
           printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
           bun scripts/refresh-upstream-pins.ts apply --plan "$RUNNER_TEMP/plan.json"
 
+      - name: Download the holidays snapshot
+        if: needs.resolve.outputs.holidays == 'true'
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          bash scripts/download-run-artifact.sh
+          --pattern upstream-pins-holidays-export
+          --merge
+          --path "$RUNNER_TEMP/holidays-export"
+
       - name: Regenerate and test
         id: regenerate
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/regenerated"
-          bun scripts/refresh-upstream-pins.ts regenerate --plan "$RUNNER_TEMP/plan.json" --out "$out"
+          bun scripts/refresh-upstream-pins.ts regenerate --plan "$RUNNER_TEMP/plan.json" --out "$out" --holidays-export "$RUNNER_TEMP/holidays-export"
           failed="$(jq -r '.failures | length > 0' "$out/failures.json")"
-          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          {
+            echo "failed=$failed"
+            echo "digest=$(bun scripts/refresh-upstream-pins.ts digest --dir "$out")"
+          } >> "$GITHUB_OUTPUT"
           {
             echo "### Regeneration"
             echo
@@ -185,8 +250,11 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-publish
       cancel-in-progress: false
+    # Explicit, because a skipped export-holidays would skip this job too.
     if: >-
-      github.repository == 'stella/stella'
+      !cancelled()
+      && needs.regenerate.result == 'success'
+      && github.repository == 'stella/stella'
       && github.ref == 'refs/heads/main'
       && github.event_name != 'pull_request'
       && !inputs.dry_run
@@ -229,7 +297,9 @@ jobs:
           --path "$RUNNER_TEMP/regenerated"
 
       - name: Adopt generated files the moved pins own
-        run: bun scripts/refresh-upstream-pins.ts adopt --plan "$RUNNER_TEMP/plan.json" --from "$RUNNER_TEMP/regenerated"
+        env:
+          DIGEST: ${{ needs.regenerate.outputs.digest }}
+        run: bun scripts/refresh-upstream-pins.ts adopt --plan "$RUNNER_TEMP/plan.json" --from "$RUNNER_TEMP/regenerated" --digest "$DIGEST"
 
       - name: Describe the refresh
         id: describe

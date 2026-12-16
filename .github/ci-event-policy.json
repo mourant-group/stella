@@ -266,6 +266,7 @@
     "ci.yml/dependency-audit": "pr-fast",
     "refresh-cldr-exemplars.yml/refresh-exemplars": "pr-fast",
     "refresh-upstream-pins.yml/resolve": "pr-fast",
+    "refresh-upstream-pins.yml/export-holidays": "pr-fast",
     "refresh-upstream-pins.yml/regenerate": "pr-fast",
     "refresh-upstream-pins.yml/publish": "main"
   },

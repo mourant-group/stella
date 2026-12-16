@@ -71,7 +71,7 @@ const fixture = (branch = "chore/provenance-update") => {
         "chore/provenance-update": "provenance/projects/root/sbom.cdx.json",
         "bot/model-catalog-refresh":
           "packages/ai-catalog/src/model-rates.gen.ts",
-      }[branch] ?? "packages/api-contract/src/us-reporters.LICENSE",
+      }[branch] ?? "packages/api-contract/data/us-courts/courts-db.LICENSE",
     status: "modified",
   };
   return {
@@ -284,13 +284,10 @@ for (const branch of BRANCHES) {
 }
 
 const pinPatch = (...lines: string[]) =>
-  [
-    '@@ -34,7 +34,7 @@ const UPSTREAM_REPO = "freelawproject/reporters-db";',
-    ...lines,
-  ].join("\n");
+  ["@@ -110,7 +110,7 @@ const COURTS_DB = {", ...lines].join("\n");
 const pinSource = (patch: string | undefined) => {
   const input = fixture("bot/upstream-pins-refresh");
-  input.file.filename = "scripts/generate-us-reporters.ts";
+  input.file.filename = "scripts/generate-us-courts.ts";
   if (patch !== undefined) {
     input.file.patch = patch;
   }
@@ -299,9 +296,9 @@ const pinSource = (patch: string | undefined) => {
 
 test("an upstream pin refresh may change only pin lines in hand-written sources", async () => {
   const moved = pinPatch(
-    ` const UPSTREAM_REPO = "freelawproject/reporters-db";`,
-    `-const UPSTREAM_COMMIT = "${"e".repeat(40)}";`,
-    `+const UPSTREAM_COMMIT = "${"f".repeat(40)}";`,
+    `   repository: "https://github.com/freelawproject/courts-db",`,
+    `-  commit: "${"e".repeat(40)}",`,
+    `+  commit: "${"f".repeat(40)}",`,
   );
   expect((await select(pinSource(moved))).outputs).toEqual({
     number: "42",
@@ -309,7 +306,7 @@ test("an upstream pin refresh may change only pin lines in hand-written sources"
   });
   for (const patch of [
     undefined,
-    pinPatch(`+const UPSTREAM_COMMIT = "main";`),
+    pinPatch(`+  commit: "main",`),
     `${moved}\n+console.log("extra");`,
   ]) {
     expect((await select(pinSource(patch))).outputs).toEqual({});
@@ -345,6 +342,17 @@ test("a refresh that changes a reviewed pin's files is never armed", async () =>
       pinPatch(
         `-const SNOWBALL_COMMIT = "${"a".repeat(40)}";`,
         `+const SNOWBALL_COMMIT = "${"b".repeat(40)}";`,
+      ),
+    ],
+    [
+      "packages/api-contract/src/us-reporter-editions.generated.ts",
+      pinPatch(`+export const injected = globalThis.process;`),
+    ],
+    [
+      "scripts/generate-us-reporters.ts",
+      pinPatch(
+        `-const UPSTREAM_COMMIT = "${"e".repeat(40)}";`,
+        `+const UPSTREAM_COMMIT = "${"f".repeat(40)}";`,
       ),
     ],
   ] as const) {

@@ -26,13 +26,22 @@
  *   apply --plan <file>
  *       rewrite the pin constants the plan moves; nothing is written unless
  *       every edit applies
- *   regenerate --plan <file> --out <dir>
+ *   export-holidays --plan <file>
+ *       install the planned `holidays` release and the dependencies
+ *       `export-holidays.py.lock` pins, every file by its SHA-256, and run the
+ *       export; the workflow runs it in a job of its own and hands on only
+ *       the snapshot files, so the package's code reaches nothing else
+ *   regenerate --plan <file> --out <dir> --holidays-export <dir>
  *       run each moved pin's generator with --write and the tests of the
  *       package it feeds, recording failures instead of stopping, then copy
- *       the regenerated files and `failures.json` into <dir>
- *   adopt --plan <file> --from <dir>
- *       copy the regenerated files of moved pins from <dir> into the
- *       checkout, then refuse any change outside the files the plan owns
+ *       the regenerated files and `failures.json` into <dir>; holidays takes
+ *       only the snapshot files from the export directory
+ *   digest --dir <dir>
+ *       print the SHA-256 of every regular file under <dir>, paths included
+ *   adopt --plan <file> --from <dir> --digest <hex>
+ *       refuse <dir> unless it has the digest the regenerate job printed, copy
+ *       the regenerated files of moved pins into the checkout, then refuse any
+ *       change outside the files the plan owns
  *   body --plan <file> --failures <file>
  *       print the pull request body
  *
@@ -87,14 +96,18 @@ export const PIN_IDS = [
 export type PinId = (typeof PIN_IDS)[number];
 
 /**
- * Pins whose generator compiles upstream code into modules the API imports.
- * Bot Refresh Auto Merge never arms a refresh that changes their files: it
- * waits for a review.
+ * Pins whose generated modules no required check re-derives from committed
+ * inputs: Snowball compiles upstream code, and reporters-db is fetched over
+ * the network with no committed snapshot. Bot Refresh Auto Merge never arms a
+ * refresh that changes their files: it waits for a review.
  */
-export const REVIEWED_PINS = ["snowball"] as const satisfies readonly PinId[];
+export const REVIEWED_PINS = [
+  "snowball",
+  "reporters-db",
+] as const satisfies readonly PinId[];
 const REVIEWED: ReadonlySet<PinId> = new Set(REVIEWED_PINS);
 export const REVIEW_REQUIRED =
-  "This refresh moves a pin whose generated files are code compiled from upstream sources, so it merges only after a review.";
+  "This refresh moves a pin whose generated code no required check re-derives from committed inputs, so it merges only after a review.";
 
 /** Pins the refresh leaves where they are, each with the reason. */
 export type PinHolds = Readonly<Partial<Record<PinId, string>>>;
@@ -190,6 +203,17 @@ export const SLOTS = {
     value: SHA,
   },
 } as const satisfies Record<string, Slot>;
+
+/**
+ * The hashed lock of the export's dependencies. The refresh installs the
+ * planned `holidays` release with the other packages pinned here, so a
+ * dependency moves only in a reviewed change of this file.
+ */
+export const HOLIDAYS_LOCK =
+  "packages/deadlines/scripts/export-holidays.py.lock";
+const HOLIDAYS_DATA_DIR = "packages/deadlines/data/holidays";
+/** What the export writes, and all the regenerate job takes from it. */
+export const HOLIDAYS_SNAPSHOT_FILES = ["holidays.tsv", "provenance.json"];
 
 export const PIN_SOURCE_FILES: Readonly<Record<PinId, readonly string[]>> = {
   holidays: [SLOTS.holidaysVersion.file],
@@ -292,6 +316,8 @@ export type Bump =
       readonly from: string;
       readonly to: string;
       readonly publishedAt: string;
+      /** SHA-256 of every file of the release on PyPI. */
+      readonly sha256: readonly string[];
     }
   | {
       readonly pin: "snowball";
@@ -331,11 +357,18 @@ const parseBump = (value: unknown): Bump => {
   const publishedAt = matching(value["publishedAt"], INSTANT, "publishedAt");
   switch (value["pin"]) {
     case "holidays": {
+      const digests = value["sha256"];
       return {
         pin: "holidays",
         from: matching(value["from"], PYPI_VERSION, "holidays from"),
         to: matching(value["to"], PYPI_VERSION, "holidays to"),
         publishedAt,
+        sha256:
+          Array.isArray(digests) && digests.length > 0
+            ? digests.map((digest) =>
+                matching(digest, DIGEST, "holidays sha256"),
+              )
+            : fail("holidays sha256 is not a list of digests"),
       };
     }
     case "snowball": {
@@ -456,19 +489,27 @@ export const resolveHolidays = async (
     isRecord(body) && isRecord(body["releases"])
       ? body["releases"]
       : fail("PyPI answered without a releases map");
-  let best: { version: string; publishedAt: string } | undefined;
+  let best:
+    { version: string; publishedAt: string; sha256: string[] } | undefined;
   for (const [version, files] of Object.entries(releases)) {
     if (!PYPI_VERSION.test(version) || !Array.isArray(files)) {
       continue;
     }
     const uploads = files.map((file) =>
-      isRecord(file) && typeof file["yanked"] === "boolean"
+      isRecord(file) &&
+      typeof file["yanked"] === "boolean" &&
+      isRecord(file["digests"])
         ? {
             yanked: file["yanked"],
             at: matching(
               file["upload_time_iso_8601"],
               INSTANT,
               `holidays ${version} upload time`,
+            ),
+            sha256: matching(
+              file["digests"]["sha256"],
+              DIGEST,
+              `holidays ${version} file digest`,
             ),
           }
         : fail(`holidays ${version} lists a malformed file`),
@@ -489,7 +530,11 @@ export const resolveHolidays = async (
       continue;
     }
     if (best === undefined || compareVersions(version, best.version) > 0) {
-      best = { version, publishedAt };
+      best = {
+        version,
+        publishedAt,
+        sha256: uploads.map((upload) => upload.sha256),
+      };
     }
   }
   return best === undefined || compareVersions(best.version, current) <= 0
@@ -499,6 +544,7 @@ export const resolveHolidays = async (
         from: current,
         to: best.version,
         publishedAt: best.publishedAt,
+        sha256: best.sha256,
       };
 };
 
@@ -937,12 +983,15 @@ const PACKAGE_TESTS = [
   pins: readonly PinId[];
 }[];
 
-/** Generators first, then the tests of every package a moved pin feeds. */
+/**
+ * Generators first, then the tests of every package a moved pin feeds. The
+ * holidays package never runs here: its export runs in a job of its own, and
+ * only the snapshot files are taken from `holidaysExport`.
+ */
 export const regenerationJobs = (
   plan: Plan,
-  scratch: string,
+  holidaysExport: string,
 ): RegenerationJob[] => {
-  const python = path.join(scratch, "holidays-venv", "bin", "python");
   const generators = plan.bumps.map((bump): RegenerationJob => {
     switch (bump.pin) {
       case "holidays": {
@@ -951,17 +1000,12 @@ export const regenerationJobs = (
           kind: "generator",
           label: "holidays export and table",
           steps: [
-            ["python3", "-m", "venv", path.join(scratch, "holidays-venv")],
-            [
-              python,
-              "-m",
-              "pip",
-              "install",
-              "--disable-pip-version-check",
-              "--only-binary=:all:",
-              `holidays==${bump.to}`,
-            ],
-            [python, "-I", SLOTS.holidaysVersion.file],
+            ...HOLIDAYS_SNAPSHOT_FILES.map((file) => [
+              "cp",
+              "--",
+              path.join(holidaysExport, file),
+              path.posix.join(HOLIDAYS_DATA_DIR, file),
+            ]),
             ["bun", "scripts/generate-holidays.ts", "--write"],
           ],
         };
@@ -1100,14 +1144,26 @@ export const regeneratedFiles = (
     return [file];
   });
 
-const regenerate = async (plan: Plan, outDir: string): Promise<void> => {
-  const scratch = path.join(os.tmpdir(), "upstream-pins-refresh");
+const regenerate = async (
+  plan: Plan,
+  outDir: string,
+  holidaysExport: string,
+): Promise<void> => {
+  const sources = await readSourceTexts();
   const failures: Failure[] = [];
-  for (const job of regenerationJobs(plan, scratch)) {
+  for (const job of regenerationJobs(plan, holidaysExport)) {
     process.stdout.write(`\n== ${job.label}\n`);
     if (!(await runSteps(job.steps))) {
       failures.push({ pins: job.pins, kind: job.kind, label: job.label });
       process.stdout.write(`::warning::${job.label} failed\n`);
+    }
+  }
+  // `regeneratedFiles` leaves pin sources to the publishing side, so an edit
+  // to one here would otherwise go unnoticed.
+  const after = await readSourceTexts();
+  for (const [file, text] of sources) {
+    if (after.get(file) !== text) {
+      fail(`the refresh changed the pin source ${file}`);
     }
   }
   const files = regeneratedFiles(plan, changedPaths(REPO_ROOT));
@@ -1122,6 +1178,121 @@ const regenerate = async (plan: Plan, outDir: string): Promise<void> => {
     path.join(outDir, FAILURES_FILE),
     `${JSON.stringify({ failures }, null, 2)}\n`,
   );
+};
+
+type HolidaysBump = Extract<Bump, { pin: "holidays" }>;
+
+const LOCKED_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+const LOCKED_VERSION = /^[0-9][0-9A-Za-z.!+-]*$/u;
+const LOCKED_HASH = /^sha256:([0-9a-f]{64})$/u;
+
+const lockedHash = (file: unknown, what: string): string =>
+  matching(
+    LOCKED_HASH.exec(
+      isRecord(file) && typeof file["hash"] === "string" ? file["hash"] : "",
+    )?.[1],
+    DIGEST,
+    `${what} hash`,
+  );
+
+/**
+ * The pip requirements of the export, every file pinned by its SHA-256: the
+ * planned `holidays` release with the digests PyPI listed when the plan was
+ * resolved, and every other package of `export-holidays.py.lock`. pip's
+ * `--require-hashes` refuses any dependency missing here, so a release that
+ * needs a package the lock does not pin fails the export.
+ */
+export const holidaysRequirements = (
+  bump: HolidaysBump,
+  lockText: string,
+): string => {
+  const lock: unknown = Bun.TOML.parse(lockText);
+  const packages =
+    isRecord(lock) && Array.isArray(lock["package"])
+      ? lock["package"]
+      : fail(`${HOLIDAYS_LOCK} has no package list`);
+  const locked = packages.flatMap((entry): string[] => {
+    const name = matching(
+      isRecord(entry) ? entry["name"] : undefined,
+      LOCKED_NAME,
+      `${HOLIDAYS_LOCK} package name`,
+    );
+    if (name === "holidays" || !isRecord(entry)) {
+      return [];
+    }
+    const version = matching(
+      entry["version"],
+      LOCKED_VERSION,
+      `${HOLIDAYS_LOCK} ${name} version`,
+    );
+    const files = [
+      ...(entry["sdist"] === undefined ? [] : [entry["sdist"]]),
+      ...(Array.isArray(entry["wheels"]) ? entry["wheels"] : []),
+    ];
+    if (files.length === 0) {
+      return fail(`${HOLIDAYS_LOCK} pins no file of ${name}`);
+    }
+    const hashes = files.map((file) =>
+      lockedHash(file, `${HOLIDAYS_LOCK} ${name}`),
+    );
+    return [
+      [
+        `${name}==${version}`,
+        ...hashes.map((hash) => `--hash=sha256:${hash}`),
+      ].join(" "),
+    ];
+  });
+  return [
+    [
+      `holidays==${bump.to}`,
+      ...bump.sha256.map((hash) => `--hash=sha256:${hash}`),
+    ].join(" "),
+    ...locked,
+    "",
+  ].join("\n");
+};
+
+/**
+ * Runs the holidays export. The package and its dependencies execute here,
+ * so the workflow gives this a job of its own and takes from it only the
+ * snapshot files.
+ */
+const exportHolidays = async (plan: Plan): Promise<void> => {
+  const bump =
+    plan.bumps.find(
+      (entry): entry is HolidaysBump => entry.pin === "holidays",
+    ) ?? fail("the plan does not move holidays");
+  const scratch = path.join(os.tmpdir(), "upstream-pins-holidays");
+  await mkdir(scratch, { recursive: true });
+  const requirements = path.join(scratch, "requirements.txt");
+  await writeFile(
+    requirements,
+    holidaysRequirements(
+      bump,
+      await readFile(path.join(REPO_ROOT, HOLIDAYS_LOCK), "utf-8"),
+    ),
+  );
+  const venv = path.join(scratch, "venv");
+  const python = path.join(venv, "bin", "python");
+  const exported = await runSteps([
+    ["python3", "-m", "venv", venv],
+    [
+      python,
+      "-m",
+      "pip",
+      "install",
+      "--disable-pip-version-check",
+      "--no-input",
+      "--require-hashes",
+      "--only-binary=:all:",
+      "--requirement",
+      requirements,
+    ],
+    [python, "-I", SLOTS.holidaysVersion.file],
+  ]);
+  if (!exported) {
+    fail("the holidays export failed");
+  }
 };
 
 /** Regular files under `dir`, relative to it; a link or device fails. */
@@ -1144,7 +1315,30 @@ const regularFiles = async (dir: string, prefix = ""): Promise<string[]> => {
   return nested.flat();
 };
 
-const adopt = async (plan: Plan, fromDir: string): Promise<void> => {
+/**
+ * Binds the regenerated files to the job that wrote them: the publishing side
+ * adopts a download only if it has the digest that job printed, so an
+ * artifact replaced by any other job of the run is refused.
+ */
+export const directoryDigest = async (dir: string): Promise<string> => {
+  const files = (await regularFiles(dir)).toSorted();
+  const lines = await Promise.all(
+    files.map(
+      async (file) =>
+        `${JSON.stringify(file)} ${sha256Hex(await readFile(path.join(dir, file)))}\n`,
+    ),
+  );
+  return sha256Hex(lines.join(""));
+};
+
+const adopt = async (
+  plan: Plan,
+  fromDir: string,
+  digest: string,
+): Promise<void> => {
+  if ((await directoryDigest(fromDir)) !== digest) {
+    fail("the regenerated files are not the ones the regenerate job wrote");
+  }
   const files = (await regularFiles(fromDir)).filter(
     (file) => file !== FAILURES_FILE,
   );
@@ -1278,17 +1472,27 @@ const main = async (): Promise<void> => {
       );
       return;
     }
+    case "export-holidays": {
+      await exportHolidays(parsePlan(await readJson(option("--plan"))));
+      return;
+    }
     case "regenerate": {
       await regenerate(
         parsePlan(await readJson(option("--plan"))),
         option("--out"),
+        option("--holidays-export"),
       );
+      return;
+    }
+    case "digest": {
+      process.stdout.write(`${await directoryDigest(option("--dir"))}\n`);
       return;
     }
     case "adopt": {
       await adopt(
         parsePlan(await readJson(option("--plan"))),
         option("--from"),
+        matching(option("--digest"), DIGEST, "--digest"),
       );
       return;
     }
@@ -1304,7 +1508,7 @@ const main = async (): Promise<void> => {
     }
     default: {
       fail(
-        `usage: refresh-upstream-pins.ts resolve|apply|regenerate|adopt|body (got ${command})`,
+        `usage: refresh-upstream-pins.ts resolve|apply|export-holidays|regenerate|digest|adopt|body (got ${command})`,
       );
     }
   }

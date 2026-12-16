@@ -453,6 +453,7 @@
     "scripts/refresh-upstream-pins.test.ts": [
       ".github/workflows/refresh-upstream-pins.yml",
       "packages/deadlines/scripts/export-holidays.py",
+      "packages/deadlines/scripts/export-holidays.py.lock",
       "packages/legal-morphology/src/snowball/base-stemmer.ts",
       "scripts/generate-snowball-stemmers.ts",
       "scripts/generate-us-courts.ts",

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as v from "valibot";
 
 import { rejectionOf } from "@stll/property-testing/rejection";
@@ -7,15 +9,21 @@ import { rejectionOf } from "@stll/property-testing/rejection";
 import {
   applyPlan,
   compareVersions,
+  directoryDigest,
+  HOLIDAYS_LOCK,
+  HOLIDAYS_SNAPSHOT_FILES,
+  holidaysRequirements,
   parseFailures,
   parsePlan,
   PIN_HOLDS,
   readCurrentPins,
   readSourceTexts,
   regeneratedFiles,
+  regenerationJobs,
   renderBody,
   resolvePlan,
   REVIEW_REQUIRED,
+  REVIEWED_PINS,
 } from "./refresh-upstream-pins";
 import type { CurrentPins, Plan, Upstream } from "./refresh-upstream-pins";
 
@@ -24,6 +32,9 @@ const NOW = new Date("2026-12-02T06:00:00Z");
 const CUTOFF_MS = NOW.getTime() - 5 * DAY_MS;
 const iso = (ms: number) => new Date(ms).toISOString();
 const sha = (seed: string) => seed.repeat(40).slice(0, 40);
+/** The PyPI digest of a fake release file. */
+const fileDigest = (version: string, at: number) =>
+  `${version.replaceAll(".", "")}${String(at)}`.padEnd(64, "a");
 
 const PINS: CurrentPins = {
   holidays: "0.109",
@@ -68,9 +79,10 @@ const world = (
     releases: Object.fromEntries(
       Object.entries(holidays).map(([version, { at, yanked }]) => [
         version,
-        [at].flat().map((upload) => ({
+        [at].flat().map((upload, index) => ({
           upload_time_iso_8601: iso(upload),
           yanked: yanked ?? false,
+          digests: { sha256: fileDigest(version, index) },
         })),
       ]),
     ),
@@ -223,6 +235,7 @@ describe("pin resolution", () => {
         from: "0.109",
         to: "0.110",
         publishedAt: iso(CUTOFF_MS),
+        sha256: [fileDigest("0.110", 0), fileDigest("0.110", 1)],
       },
     ]);
   });
@@ -333,6 +346,7 @@ describe("pin resolution", () => {
             from: "0.109",
             to: "0.110",
             publishedAt: iso(CUTOFF_MS),
+            sha256: [fileDigest("0.110", 0)],
           },
         ],
       },
@@ -549,6 +563,7 @@ describe("the committed pins", () => {
           from: current.holidays,
           to: "9.999",
           publishedAt: iso(CUTOFF_MS),
+          sha256: [fileDigest("9.999", 0)],
         },
         {
           pin: "snowball",
@@ -669,12 +684,19 @@ describe("plan and report hygiene", () => {
     );
     expect(body).toContain("stays a draft");
     expect(body).toContain(REVIEW_REQUIRED);
+    const reviewed: ReadonlySet<string> = new Set(REVIEWED_PINS);
+    expect(
+      renderBody(
+        { ...plan, bumps: plan.bumps.filter(({ pin }) => !reviewed.has(pin)) },
+        [],
+      ),
+    ).not.toContain(REVIEW_REQUIRED);
     expect(
       renderBody(
         { ...plan, bumps: plan.bumps.filter(({ pin }) => pin !== "snowball") },
         [],
       ),
-    ).not.toContain(REVIEW_REQUIRED);
+    ).toContain(REVIEW_REQUIRED);
     expect(body).toContain("- @stll/api-contract tests (reporters-db)");
     expect(renderBody(plan, [])).not.toContain("draft");
     expect(() =>
@@ -722,6 +744,68 @@ describe("plan and report hygiene", () => {
   });
 });
 
+describe("the holidays export", () => {
+  const bump = {
+    pin: "holidays",
+    from: "0.109",
+    to: "0.110",
+    publishedAt: iso(CUTOFF_MS),
+    sha256: [fileDigest("0.110", 0)],
+  } as const;
+
+  test("every installed file is pinned by hash: the plan's release and the lock's dependencies", () => {
+    const lock = readFileSync(
+      new URL(`../${HOLIDAYS_LOCK}`, import.meta.url),
+      "utf-8",
+    );
+    const lines = holidaysRequirements(bump, lock).trimEnd().split("\n");
+    expect(lines[0]).toBe(
+      `holidays==0.110 --hash=sha256:${fileDigest("0.110", 0)}`,
+    );
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) {
+      expect(line).toMatch(
+        /^[A-Za-z0-9._-]+==\S+(?: --hash=sha256:[0-9a-f]{64})+$/u,
+      );
+    }
+    expect(lines.filter((line) => line.startsWith("holidays=="))).toHaveLength(
+      1,
+    );
+    expect(() =>
+      holidaysRequirements(
+        bump,
+        '[[package]]\nname = "six"\nversion = "1.17.0"\n',
+      ),
+    ).toThrow(/pins no file of six/u);
+  });
+
+  test("regeneration runs no upstream package and takes only the snapshot files", () => {
+    const plan: Plan = { cutoff: iso(CUTOFF_MS), bumps: [bump] };
+    const [holidays] = regenerationJobs(plan, "/export");
+    expect(holidays?.steps).toEqual([
+      ...HOLIDAYS_SNAPSHOT_FILES.map((file) => [
+        "cp",
+        "--",
+        `/export/${file}`,
+        `packages/deadlines/data/holidays/${file}`,
+      ]),
+      ["bun", "scripts/generate-holidays.ts", "--write"],
+    ]);
+  });
+
+  test("the hand-off digest covers every file's path and content", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "pins-digest-"));
+    writeFileSync(path.join(dir, "failures.json"), '{"failures":[]}\n');
+    const before = await directoryDigest(dir);
+    expect(before).toMatch(/^[0-9a-f]{64}$/u);
+    writeFileSync(path.join(dir, "failures.json"), '{"failures": []}\n');
+    const edited = await directoryDigest(dir);
+    expect(edited).not.toBe(before);
+    writeFileSync(path.join(dir, "extra.ts"), "");
+    expect(await directoryDigest(dir)).not.toBe(edited);
+  });
+});
+
 describe("the refresh workflow", () => {
   const jobSchema = v.looseObject({
     if: v.optional(v.string()),
@@ -757,25 +841,53 @@ describe("the refresh workflow", () => {
     expect(JSON.stringify(resolve.steps)).not.toMatch(
       /bun (?:ci|install)|setup-bun-cached/u,
     );
-    expect(job("regenerate").if).toBe("needs.resolve.outputs.moved == 'true'");
+    expect(job("regenerate").if).toBe(
+      "!cancelled() && needs.resolve.outputs.moved == 'true'",
+    );
   });
 
   test("upstream code runs without write access, secrets or a saved cache", () => {
-    const regenerate = job("regenerate");
-    expect(regenerate.permissions).toEqual({ contents: "read" });
-    expect(JSON.stringify(regenerate)).not.toContain("secrets.");
-    const bun = regenerate.steps.filter((step) =>
-      step.uses?.startsWith("oven-sh/setup-bun@"),
+    expect(job("export-holidays").permissions).toEqual({ contents: "read" });
+    expect(job("regenerate").permissions).toEqual({
+      contents: "read",
+      actions: "read",
+    });
+    for (const name of ["export-holidays", "regenerate"]) {
+      const upstream = job(name);
+      expect(JSON.stringify(upstream)).not.toContain("secrets.");
+      const bun = upstream.steps.filter((step) =>
+        step.uses?.startsWith("oven-sh/setup-bun@"),
+      );
+      expect(bun.map((step) => step.with?.["no-cache"])).toEqual([true]);
+      expect(JSON.stringify(upstream.steps)).not.toMatch(
+        /setup-bun-cached|ci-install|ci-store-save|actions\/cache/u,
+      );
+    }
+  });
+
+  test("the holidays package runs in a job of its own that hands on only the snapshot", () => {
+    const exporter = job("export-holidays");
+    expect(JSON.stringify(exporter.steps)).not.toMatch(
+      /bun (?:ci|install)|regenerate|generate-/u,
     );
-    expect(bun.map((step) => step.with?.["no-cache"])).toEqual([true]);
-    expect(JSON.stringify(regenerate.steps)).not.toMatch(
-      /setup-bun-cached|ci-install|ci-store-save|actions\/cache/u,
+    const uploads = exporter.steps.filter((step) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    );
+    expect(uploads.map((step) => step.with?.["path"])).toEqual([
+      HOLIDAYS_SNAPSHOT_FILES.map(
+        (file) => `packages/deadlines/data/holidays/${file}\n`,
+      ).join(""),
+    ]);
+    expect(JSON.stringify(job("regenerate").steps)).not.toMatch(
+      /python|pip install|export-holidays --plan/u,
     );
   });
 
   test("only a refresh of main publishes, never a dry run or a pull request", () => {
     const publish = job("publish");
     for (const condition of [
+      "!cancelled()",
+      "needs.regenerate.result == 'success'",
       "github.ref == 'refs/heads/main'",
       "github.event_name != 'pull_request'",
       "!inputs.dry_run",

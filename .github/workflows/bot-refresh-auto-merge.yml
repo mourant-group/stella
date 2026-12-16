@@ -55,21 +55,19 @@ jobs:
             const provenancePath = /^provenance\/(?:report\.json|THIRD-PARTY-NOTICES\.repo\.txt|projects\/(?:root|desktop-tauri)\/(?:sbom\.cdx\.json|THIRD-PARTY-NOTICES\.txt))$/u;
             // Generated files and pin sources of scripts/refresh-upstream-pins.ts
             // (GENERATED_FILES and PIN_SOURCE_FILES there), except REVIEWED_PINS:
-            // their generated files are code compiled from upstream sources.
+            // no required check re-derives their generated code from committed inputs.
             const upstreamPinPaths = [
               /^packages\/deadlines\/data\/holidays\/(?:holidays\.tsv|provenance\.json)$/u,
               /^packages\/deadlines\/src\/holidays\.generated\.ts$/u,
               /^packages\/api-contract\/data\/us-courts\/(?:courts-db-locations\.tsv|courts-db\.LICENSE|provenance\.json)$/u,
               /^packages\/api-contract\/src\/us-(?:courts|abbreviated-courts)\.generated\.ts$/u,
-              /^packages\/api-contract\/src\/(?:us-reporter-editions\.generated\.ts|us-reporters\.LICENSE)$/u,
             ];
             // In hand-written sources the refresh may change only pin lines.
             const upstreamPinSources = new Set([
               'packages/deadlines/scripts/export-holidays.py',
               'scripts/generate-us-courts.ts',
-              'scripts/generate-us-reporters.ts',
             ]);
-            const upstreamPinLine = /^[-+](?:# dependencies = \["holidays==[0-9.]+"\]|  commit: "[0-9a-f]{40}",|  sha256: "[0-9a-f]{64}",|const UPSTREAM_COMMIT = "[0-9a-f]{40}";)$/u;
+            const upstreamPinLine = /^[-+](?:# dependencies = \["holidays==[0-9.]+"\]|  commit: "[0-9a-f]{40}",|  sha256: "[0-9a-f]{64}",)$/u;
             const changesOnlyPins = file => typeof file.patch === 'string'
               && file.patch.split('\n').filter(line => /^[-+]/u.test(line))
                 .every(line => upstreamPinLine.test(line));
