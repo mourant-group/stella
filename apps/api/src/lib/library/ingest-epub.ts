@@ -29,6 +29,7 @@ import {
   type IngestedLibraryBook,
   type IngestedLibrarySection,
 } from "./ingest-docx";
+import { createUniqueSlugClaimer } from "./unique-slug";
 
 export const LIBRARY_EPUB_PROCESSOR_VERSION = 1;
 
@@ -203,39 +204,27 @@ const extractBlocksFromChapterHtml = (
   return { title, blocks };
 };
 
-const uniqueSlug = (base: string, seen: Set<string>): string => {
-  const clean = slugify(base, {
+const chapterSlug = (title: string): string =>
+  slugify(title, {
     charset: "ascii",
     separator: "-",
     maxLength: 120,
     fallback: "chapter",
   });
-  if (!seen.has(clean)) {
-    seen.add(clean);
-    return clean;
-  }
-  let suffix = 2;
-  while (seen.has(`${clean}-${suffix}`)) {
-    suffix += 1;
-  }
-  const candidate = `${clean}-${suffix}`;
-  seen.add(candidate);
-  return candidate;
-};
 
 const splitBlocksIntoShards = ({
   baseTitle,
   blocks,
   maxBlocks,
   maxBytes,
-  seenSlugs,
+  claimSlug,
   startingSectionIndex,
 }: {
   baseTitle: string;
   blocks: readonly Block[];
   maxBlocks: number;
   maxBytes: number;
-  seenSlugs: Set<string>;
+  claimSlug: (baseSlug: string) => string;
   startingSectionIndex: number;
 }): { sections: IngestedLibrarySection[]; toc: LibraryTocNode[] } => {
   const sections: IngestedLibrarySection[] = [];
@@ -250,7 +239,7 @@ const splitBlocksIntoShards = ({
     }
     const shardTitle =
       partNumber === 1 ? baseTitle : `${baseTitle} (${partNumber})`;
-    const slug = uniqueSlug(shardTitle, seenSlugs);
+    const slug = claimSlug(chapterSlug(shardTitle));
     const plainText = shardBlocks.map((b) => b.plainText).join("\n\n");
     const sectionIndex = startingSectionIndex + sections.length;
     sections.push({
@@ -317,7 +306,7 @@ export const ingestEpubChapters = (
 
   const sections: IngestedLibrarySection[] = [];
   const toc: LibraryTocNode[] = [];
-  const seenSlugs = new Set<string>();
+  const claimSlug = createUniqueSlugClaimer();
   let totalBlocks = 0;
   let extractedChapters = 0;
   let skippedChapters = 0;
@@ -338,7 +327,7 @@ export const ingestEpubChapters = (
       blocks,
       maxBlocks,
       maxBytes,
-      seenSlugs,
+      claimSlug,
       startingSectionIndex: sections.length,
     });
     sections.push(...sharded.sections);

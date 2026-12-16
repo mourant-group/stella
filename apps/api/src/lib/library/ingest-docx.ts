@@ -33,6 +33,8 @@ import type {
 import { parseScannedDocx } from "@/api/lib/file-scan/document-parsers";
 import type { ScannedFile } from "@/api/lib/file-scan/scanned-file";
 
+import { createUniqueSlugClaimer } from "./unique-slug";
+
 export const DEFAULT_MAX_BLOCKS_PER_SHARD = 200;
 export const DEFAULT_MAX_BYTES_PER_SHARD = 256 * 1024;
 export const LIBRARY_DOCX_PROCESSOR_VERSION = 1;
@@ -208,7 +210,7 @@ const finalizeRawSections = ({
     );
   }
 
-  const usedSlugs = new Set<string>();
+  const claimSlug = createUniqueSlugClaimer();
   const sections: IngestedLibrarySection[] = [];
   let totalBlocks = 0;
 
@@ -218,14 +220,7 @@ const finalizeRawSections = ({
       partCount > 1 && raw.partNumber > 1
         ? `${raw.baseTitle} (${String(raw.partNumber)}/${String(partCount)})`
         : raw.baseTitle;
-    const baseSlug = slugifyHeading(displayTitle, sectionIndex);
-    let slug = baseSlug;
-    let suffix = 2;
-    while (usedSlugs.has(slug)) {
-      slug = `${baseSlug}-${String(suffix)}`;
-      suffix += 1;
-    }
-    usedSlugs.add(slug);
+    const slug = claimSlug(slugifyHeading(displayTitle, sectionIndex));
 
     const shardNotes: LibraryShardNote[] = [];
     for (const noteId of raw.noteIds) {
