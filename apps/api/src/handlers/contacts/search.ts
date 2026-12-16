@@ -5,6 +5,7 @@ import * as v from "valibot";
 import { arabicNormalize } from "@stll/text-normalize";
 
 import { contacts } from "@/api/db/schema";
+import { requireContactDirectoryAccess } from "@/api/handlers/contacts/directory-access";
 import { contactTypeSchema } from "@/api/handlers/contacts/schema";
 import { ACCOUNT_ACCESS, createSafeRootHandler } from "@/api/lib/api-handlers";
 import { searchQueryParamSchema } from "@/api/lib/custom-schema";
@@ -38,7 +39,8 @@ const searchContacts = createSafeRootHandler(
     access: "read",
     query: searchContactsQuerySchema,
   },
-  async function* ({ safeDb, session, query }) {
+  async function* ({ safeDb, session, query, memberRole }) {
+    yield* requireContactDirectoryAccess(memberRole);
     const normalized = arabicNormalize(query.q);
     if (normalized.length === 0) {
       return Result.ok({ items: [] });

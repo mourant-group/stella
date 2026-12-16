@@ -6,6 +6,7 @@ import { WORKSPACE_STATUS } from "@stll/api-contract/workspace-status";
 import { BILLING_MATTER_READ_PERMISSION } from "@stll/permissions";
 
 import { workspaceContacts, workspaces } from "@/api/db/schema";
+import { requireContactDirectoryAccess } from "@/api/handlers/contacts/directory-access";
 import { dateOfBirthFromColumns } from "@/api/handlers/contacts/person-details";
 import { ACCOUNT_ACCESS, createSafeRootHandler } from "@/api/lib/api-handlers";
 import { contactMoneyResponse } from "@/api/lib/billing/response-schemas";
@@ -31,6 +32,7 @@ const readContactById = createSafeRootHandler(
     params: readContactByIdParamsSchema,
   },
   async function* ({ safeDb, session, params, memberRole }) {
+    yield* requireContactDirectoryAccess(memberRole);
     // One shared scoped transaction for the whole read-only sequence: the
     // contact row, the two client-matter reads (count across all statuses,
     // rows scoped to active), and the party-matters page. All reads are

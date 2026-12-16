@@ -15334,6 +15334,43 @@ describe("OpenAI-compatible MCP tools", () => {
     }
   });
 
+  test("contact directory tools refuse external members before reading contacts", async () => {
+    const backingRead = spyOn(contactsListQuery, "listContactsPage");
+    let scopedReads = 0;
+    const context = {
+      ...createContext({
+        scopedDb: async () => {
+          scopedReads += 1;
+          return panic("Contacts must not be read on denial");
+        },
+      }),
+      memberRole: "external" as const,
+    };
+    try {
+      const results = [
+        await handleMcpToolCall({
+          args: {},
+          context,
+          toolName: "list_contacts",
+        }),
+        await handleMcpToolCall({
+          args: { contact_id: CONTACT_ID },
+          context,
+          toolName: "read_contact",
+        }),
+      ];
+
+      for (const result of results) {
+        expect(result.isError).toBe(true);
+        expect(JSON.stringify(result.content)).toContain("Forbidden");
+      }
+      expect(backingRead).not.toHaveBeenCalled();
+      expect(scopedReads).toBe(0);
+    } finally {
+      backingRead.mockRestore();
+    }
+  });
+
   test("list_contacts rejects unknown input instead of stripping it", async () => {
     const result = await handleMcpToolCall({
       args: { registry: "ares" },

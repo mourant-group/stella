@@ -2,6 +2,7 @@ import { panic } from "better-result";
 
 import type { PermissionInput } from "@stll/permissions";
 import {
+  isInternalMemberRole,
   isOrganizationManagementRole,
   memberHasPermissions,
 } from "@stll/permissions";
@@ -60,6 +61,14 @@ export const credentialPermissionsForContext = (
 
 export const roleForDisplay = (authority: AuthorizedMemberRole): MemberRole =>
   authority[AUTHORITY]().role;
+
+/**
+ * Whether the member is the organization's own staff, not an external guest.
+ * External members reach matters only through an assignment, so firm-wide
+ * data spanning every matter needs this on top of any grant.
+ */
+export const isInternalMember = (authority: AuthorizedMemberRole): boolean =>
+  isInternalMemberRole(authority[AUTHORITY]().role);
 
 /**
  * The same credential applied to the member's role as it stands now: a check

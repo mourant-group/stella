@@ -9,6 +9,7 @@ import {
 
 import { contacts } from "@/api/db/schema";
 import { contactToPortableImport } from "@/api/handlers/contacts/contact-import-export";
+import { requireContactDirectoryAccess } from "@/api/handlers/contacts/directory-access";
 import { ACCOUNT_ACCESS, createSafeRootHandler } from "@/api/lib/api-handlers";
 import type { HandlerConfig } from "@/api/lib/api-handlers";
 import {
@@ -95,7 +96,8 @@ const serializeContactExport = (
 
 const exportContacts = createSafeRootHandler(
   config,
-  async function* ({ safeDb, session, query, recordAuditEvent }) {
+  async function* ({ safeDb, session, query, recordAuditEvent, memberRole }) {
+    yield* requireContactDirectoryAccess(memberRole);
     const format = query.format ?? "csv";
     const exportResult = yield* Result.await(
       safeDb(async (tx) => {

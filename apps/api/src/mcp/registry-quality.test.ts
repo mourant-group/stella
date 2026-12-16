@@ -319,7 +319,7 @@ test("every read tool permission declaration stays visible in review", () => {
       {
         "kind": "open-read",
         "name": "read_contact",
-        "reason": "reads only contacts in matters admitted by the caller scoped database",
+        "reason": "reads one organization contact; the handler refuses external members",
       },
       {
         "kind": "open-read",

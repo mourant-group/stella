@@ -3,6 +3,7 @@ import * as v from "valibot";
 
 import { numberFromString } from "@stll/api-contract/http-input";
 
+import { requireContactDirectoryAccess } from "@/api/handlers/contacts/directory-access";
 import { listContactsPage } from "@/api/handlers/contacts/list-query";
 import { contactTypeSchema } from "@/api/handlers/contacts/schema";
 import { ACCOUNT_ACCESS, createSafeRootHandler } from "@/api/lib/api-handlers";
@@ -40,7 +41,8 @@ const readContacts = createSafeRootHandler(
     access: "read",
     query: readContactsQuerySchema,
   },
-  async function* ({ safeDb, session, query }) {
+  async function* ({ safeDb, session, query, memberRole }) {
+    yield* requireContactDirectoryAccess(memberRole);
     const page = yield* Result.await(
       listContactsPage({
         safeDb,

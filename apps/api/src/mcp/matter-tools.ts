@@ -120,6 +120,7 @@ import { decideGateForTask } from "@/api/lib/flows/review-gate-task";
 import { externalRefSchema } from "@/api/lib/imports/external-ref";
 import { LIMITS } from "@/api/lib/limits";
 import { handlerErrorContext } from "@/api/lib/observability/exception-context";
+import { isInternalMember } from "@/api/lib/permission-authorization";
 import { projectionPayload } from "@/api/lib/projection-totality";
 import {
   brandPersistedContactId,
@@ -587,7 +588,10 @@ const listContactsArgsSchema = nullAsAbsent(
 const handleListContactsTool: TypedMcpToolHandler<
   v.InferInput<typeof LIST_CONTACTS_PROJECTION>
 > = async ({ args, context }) => {
-  if (!hasEffectiveAuthority(context, { workspace: ["read"] })) {
+  if (
+    !hasEffectiveAuthority(context, { workspace: ["read"] }) ||
+    !isInternalMember(mcpMemberAuthority(context))
+  ) {
     return errorResult("Forbidden");
   }
 

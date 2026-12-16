@@ -124,6 +124,7 @@ import {
   encodePaginationCursor,
   isUuidPaginationCursorPart,
 } from "@/api/lib/pagination";
+import { isInternalMember } from "@/api/lib/permission-authorization";
 import { projectionPayload } from "@/api/lib/projection-totality";
 import { normalizeTenantPageLimit as normalizePage } from "@/api/lib/rate-limit/action-size-limits";
 import {
@@ -171,7 +172,10 @@ import {
   SEARCH_CASE_LAW_INPUT_NORMALIZATION,
   SEARCH_CASE_LAW_TOOL,
 } from "@/api/mcp/case-law-search-input";
-import { hasEffectiveAuthority } from "@/api/mcp/effective-authority";
+import {
+  hasEffectiveAuthority,
+  mcpMemberAuthority,
+} from "@/api/mcp/effective-authority";
 import {
   countryInputSchema,
   countryNormalization,
@@ -782,7 +786,7 @@ export const STELLA_TOOL_DEFINITIONS = [
     inputSchema: readContactArgsSchema,
     access: "read",
     permissions: openMcpRead(
-      "reads only contacts in matters admitted by the caller scoped database",
+      "reads one organization contact; the handler refuses external members",
     ),
     readClass: "tenant",
     anonymized: {
@@ -3250,6 +3254,9 @@ const handleReadCaseLawCitationsTool: TypedMcpToolHandler<
 const handleReadContactTool: TypedMcpToolHandler<
   v.InferInput<typeof READ_CONTACT_PROJECTION>
 > = async ({ args, context }) => {
+  if (!isInternalMember(mcpMemberAuthority(context))) {
+    return errorResult("Forbidden");
+  }
   const parsed = v.safeParse(readContactArgsSchema, args);
   if (!parsed.success) {
     return validationErrorResult(parsed.issues);

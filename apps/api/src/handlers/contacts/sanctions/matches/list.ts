@@ -3,6 +3,7 @@ import * as v from "valibot";
 
 import { numberFromString } from "@stll/api-contract/http-input";
 
+import { requireContactDirectoryAccess } from "@/api/handlers/contacts/directory-access";
 import { ACCOUNT_ACCESS, createSafeRootHandler } from "@/api/lib/api-handlers";
 import {
   paginationCursorSchema,
@@ -35,7 +36,8 @@ export default createSafeRootHandler(
       ),
     }),
   },
-  async function* ({ safeDb, session, query }) {
+  async function* ({ safeDb, session, query, memberRole }) {
+    yield* requireContactDirectoryAccess(memberRole);
     const result = yield* Result.await(
       safeDb(
         async (tx) =>
